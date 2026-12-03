@@ -9,6 +9,9 @@
 #   ./install.sh --check   read only: does the image exist, and was it built from HEAD?
 set -euo pipefail
 cd "$(dirname "$0")"
+# meowhub-host's `install.sh --all` runs this as root in skye's clone; git refuses that ownership mix
+# unless told this one directory is safe.
+git(){ command git -c safe.directory="$PWD" "$@"; }
 
 TAG="$(tr -d '[:space:]' < meowhub/IMAGE_TAG)"
 IMAGE="meowhub-seerr:$TAG"
