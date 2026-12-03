@@ -130,6 +130,13 @@ class BaseScanner<T> {
     }: ProcessOptions = {}
   ): Promise<void> {
     const mediaRepository = getRepository(Media);
+    // meowhub: with "Use Radarr/Sonarr for Availability" on, a media server scan
+    // (it alone passes a ratingKey or jellyfinMediaId) never changes status or
+    // added dates and never creates entries; Radarr/Sonarr scans do. Ids from
+    // the media server are still recorded, so "Play on Plex" links keep working.
+    const ignoreMediaServer =
+      getSettings().main.prioritizeRadarrSonarr &&
+      (ratingKey !== undefined || jellyfinMediaId !== undefined);
 
     await this.asyncLock.dispatch(tmdbId, async () => {
       const existing = await this.getExisting(tmdbId, MediaType.MOVIE);
@@ -149,7 +156,11 @@ class BaseScanner<T> {
           this.recordStatusReset(existing.id, is4k);
         }
 
-        if (previousStatus !== MediaStatus.AVAILABLE && !deferredReset) {
+        if (
+          previousStatus !== MediaStatus.AVAILABLE &&
+          !deferredReset &&
+          !ignoreMediaServer
+        ) {
           existing[statusField] =
             !processing && hasFile
               ? MediaStatus.AVAILABLE
@@ -169,7 +180,12 @@ class BaseScanner<T> {
           }
         }
 
-        if (!changedExisting && !existing.mediaAddedAt && mediaAddedAt) {
+        if (
+          !ignoreMediaServer &&
+          !changedExisting &&
+          !existing.mediaAddedAt &&
+          mediaAddedAt
+        ) {
           existing.mediaAddedAt = mediaAddedAt;
           changedExisting = true;
         }
@@ -239,6 +255,14 @@ class BaseScanner<T> {
         }
       } else {
         if (!processing && !hasFile) {
+          return;
+        }
+
+        if (ignoreMediaServer) {
+          this.log(
+            `Skipping creation of ${title}: Radarr decides availability`,
+            'debug'
+          );
           return;
         }
 
@@ -314,6 +338,13 @@ class BaseScanner<T> {
     }: ProcessOptions = {}
   ): Promise<void> {
     const mediaRepository = getRepository(Media);
+    // meowhub: with "Use Radarr/Sonarr for Availability" on, a media server scan
+    // (it alone passes a ratingKey or jellyfinMediaId) never changes status or
+    // added dates and never creates entries; Radarr/Sonarr scans do. Ids from
+    // the media server are still recorded, so "Play on Plex" links keep working.
+    const ignoreMediaServer =
+      getSettings().main.prioritizeRadarrSonarr &&
+      (ratingKey !== undefined || jellyfinMediaId !== undefined);
 
     await this.asyncLock.dispatch(tmdbId, async () => {
       const media = await this.getExisting(tmdbId, MediaType.TV);
@@ -375,7 +406,9 @@ class BaseScanner<T> {
           media.jellyfinMediaId4k = jellyfinMediaId;
         }
 
-        if (existingSeason) {
+        if (ignoreMediaServer) {
+          // meowhub: Sonarr alone sets season status; nothing to do here.
+        } else if (existingSeason) {
           // One server cannot speak for the others; settled after the whole run.
           const deferStandardReset =
             this.declineRequestsOnStatusReset &&
@@ -467,7 +500,11 @@ class BaseScanner<T> {
         }
       }
 
-      if (media) {
+      if (media && ignoreMediaServer) {
+        // meowhub: keep the media server's ids (set in the loop above), change nothing else.
+        await mediaRepository.save(media);
+        this.log(`Updated media server ids for ${title}`);
+      } else if (media) {
         media.seasons = [...media.seasons, ...newSeasons];
 
         const newStandardSeasonsAvailable = (
@@ -556,6 +593,11 @@ class BaseScanner<T> {
         ) {
           this.recordStatusReset(media.id, true);
         }
+      } else if (ignoreMediaServer) {
+        this.log(
+          `Skipping creation of ${title}: Sonarr decides availability`,
+          'debug'
+        );
       } else {
         // For new media, check actual newSeasons objects instead of scanner
         // input to determine overall availability status

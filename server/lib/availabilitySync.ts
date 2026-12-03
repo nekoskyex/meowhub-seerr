@@ -152,8 +152,18 @@ class AvailabilitySync {
           const existsInRadarr = await this.mediaExistsInRadarr(media, false);
           const existsInRadarr4k = await this.mediaExistsInRadarr(media, true);
 
+          // meowhub: with "Use Radarr/Sonarr for Availability" on, Radarr alone
+          // decides whether a movie still exists; the media server is not asked.
+          if (settings.main.prioritizeRadarrSonarr) {
+            movieExists = existsInRadarr;
+            movieExists4k = existsInRadarr4k;
+          }
+
           // plex
-          if (mediaServerType === MediaServerType.PLEX) {
+          if (
+            mediaServerType === MediaServerType.PLEX &&
+            !settings.main.prioritizeRadarrSonarr
+          ) {
             const { existsInPlex } = await this.mediaExistsInPlex(media, false);
             const { existsInPlex: existsInPlex4k } =
               await this.mediaExistsInPlex(media, true);
@@ -181,8 +191,9 @@ class AvailabilitySync {
 
           //jellyfin
           if (
-            mediaServerType === MediaServerType.JELLYFIN ||
-            mediaServerType === MediaServerType.EMBY
+            (mediaServerType === MediaServerType.JELLYFIN ||
+              mediaServerType === MediaServerType.EMBY) &&
+            !settings.main.prioritizeRadarrSonarr
           ) {
             const { existsInJellyfin } = await this.mediaExistsInJellyfin(
               media,
@@ -227,24 +238,42 @@ class AvailabilitySync {
           let showExists = false;
           let showExists4k = false;
 
+          // meowhub: with "Use Radarr/Sonarr for Availability" on, the media
+          // server is not asked; Sonarr alone decides which seasons still exist.
+          const askMediaServer = !settings.main.prioritizeRadarrSonarr;
+
           //plex
 
           const { existsInPlex, seasonsMap: plexSeasonsMap = new Map() } =
-            await this.mediaExistsInPlex(media, false);
+            askMediaServer
+              ? await this.mediaExistsInPlex(media, false)
+              : { existsInPlex: false, seasonsMap: new Map<number, boolean>() };
           const {
             existsInPlex: existsInPlex4k,
             seasonsMap: plexSeasonsMap4k = new Map(),
-          } = await this.mediaExistsInPlex(media, true);
+          } = askMediaServer
+            ? await this.mediaExistsInPlex(media, true)
+            : { existsInPlex: false, seasonsMap: new Map<number, boolean>() };
 
           //jellyfin
           const {
             existsInJellyfin,
             seasonsMap: jellyfinSeasonsMap = new Map(),
-          } = await this.mediaExistsInJellyfin(media, false);
+          } = askMediaServer
+            ? await this.mediaExistsInJellyfin(media, false)
+            : {
+                existsInJellyfin: false,
+                seasonsMap: new Map<number, boolean>(),
+              };
           const {
             existsInJellyfin: existsInJellyfin4k,
             seasonsMap: jellyfinSeasonsMap4k = new Map(),
-          } = await this.mediaExistsInJellyfin(media, true);
+          } = askMediaServer
+            ? await this.mediaExistsInJellyfin(media, true)
+            : {
+                existsInJellyfin: false,
+                seasonsMap: new Map<number, boolean>(),
+              };
 
           const { existsInSonarr, seasonsMap: sonarrSeasonsMap } =
             await this.mediaExistsInSonarr(media, false);
@@ -535,10 +564,20 @@ class AvailabilitySync {
         isMediaProcessing = true;
       }
 
+      // meowhub: with "Use Radarr/Sonarr for Availability" on, something Radarr
+      // or Sonarr no longer has goes back to UNKNOWN (requestable, no "deleted"
+      // badge) and its links are always cleared, even with a request in flight.
+      const prioritizeArr = getSettings().main.prioritizeRadarrSonarr;
+      if (prioritizeArr) {
+        isMediaProcessing = false;
+      }
+
       // Set the non-4K or 4K media to deleted
       // and change related columns to null if media
       // is not processing
-      media[is4k ? 'status4k' : 'status'] = MediaStatus.DELETED;
+      media[is4k ? 'status4k' : 'status'] = prioritizeArr
+        ? MediaStatus.UNKNOWN
+        : MediaStatus.DELETED;
       media[is4k ? 'serviceId4k' : 'serviceId'] = isMediaProcessing
         ? media[is4k ? 'serviceId4k' : 'serviceId']
         : null;
@@ -574,7 +613,9 @@ class AvailabilitySync {
             : mediaServerType === MediaServerType.JELLYFIN
               ? 'jellyfin'
               : 'emby'
-        } instance. Status will be changed to deleted.`,
+        } instance. Status will be changed to ${
+          prioritizeArr ? 'unknown' : 'deleted'
+        }.`,
         { label: 'AvailabilitySync' }
       );
 
@@ -621,7 +662,11 @@ class AvailabilitySync {
             mediaSeason[is4k ? 'status4k' : 'status'] ===
               MediaStatus.PARTIALLY_AVAILABLE)
         ) {
-          mediaSeason[is4k ? 'status4k' : 'status'] = MediaStatus.DELETED;
+          // meowhub: UNKNOWN, not DELETED, under "Use Radarr/Sonarr for Availability"
+          mediaSeason[is4k ? 'status4k' : 'status'] = getSettings().main
+            .prioritizeRadarrSonarr
+            ? MediaStatus.UNKNOWN
+            : MediaStatus.DELETED;
         }
       }
 

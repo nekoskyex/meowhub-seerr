@@ -158,6 +158,8 @@ export interface MainSettings {
   locale: string;
   youtubeUrl: string;
   versionCheck: boolean;
+  // meowhub: "Use Radarr/Sonarr for Availability" (see MEOWHUB.md)
+  prioritizeRadarrSonarr: boolean;
 }
 
 export interface ProxySettings {
@@ -436,6 +438,7 @@ class Settings {
         locale: 'en',
         youtubeUrl: '',
         versionCheck: true,
+        prioritizeRadarrSonarr: false,
       },
       plex: {
         name: '',

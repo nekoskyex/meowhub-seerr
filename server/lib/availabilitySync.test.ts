@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import type {
   JellyfinLibraryItem,
@@ -2313,6 +2313,200 @@ describe('AvailabilitySync', () => {
         MediaStatus.AVAILABLE,
         'Show should stay AVAILABLE when only specials were removed'
       );
+    });
+  });
+
+  // meowhub: "Use Radarr/Sonarr for Availability" (prioritizeRadarrSonarr)
+  describe('meowhub: Radarr/Sonarr decide availability', () => {
+    afterEach(() => {
+      getSettings().main.prioritizeRadarrSonarr = false;
+    });
+
+    function plexMovie(ratingKey: string): PlexMetadata {
+      return {
+        ratingKey,
+        guid: `plex://movie/${ratingKey}`,
+        type: 'movie',
+        title: 'Test Movie',
+        Guid: [],
+        index: 1,
+        leafCount: 0,
+        viewedLeafCount: 0,
+        addedAt: 0,
+        updatedAt: 0,
+        Media: [
+          {
+            id: 1,
+            duration: 7200,
+            bitrate: 8000,
+            width: 1920,
+            height: 1080,
+            aspectRatio: 1.78,
+            audioChannels: 6,
+            audioCodec: 'eac3',
+            videoCodec: 'h264',
+            videoResolution: '1080',
+            container: 'mkv',
+            videoFrameRate: '24p',
+            videoProfile: 'high',
+          },
+        ],
+      };
+    }
+
+    async function seedMovie(tmdbId: number, externalServiceId: number) {
+      const media = new Media();
+      media.tmdbId = tmdbId;
+      media.mediaType = MediaType.MOVIE;
+      media.status = MediaStatus.AVAILABLE;
+      media.ratingKey = `rk-${tmdbId}`;
+      media.externalServiceId = externalServiceId;
+      media.externalServiceSlug = `slug-${tmdbId}`;
+      media.serviceId = 0;
+      await getRepository(Media).save(media);
+    }
+
+    it('takes a movie Plex still has but Radarr does not back to UNKNOWN, links cleared', async () => {
+      configurePlex();
+      configureRadarr([{ syncEnabled: true }]);
+      getSettings().main.prioritizeRadarrSonarr = true;
+      await seedMovie(7001, 700);
+
+      getMetadataImpl = async (key: string) => {
+        if (key === 'rk-7001') {
+          return plexMovie('rk-7001');
+        }
+        throw new Error('404');
+      };
+
+      await availabilitySync.run();
+
+      const updated = await getRepository(Media).findOneOrFail({
+        where: { tmdbId: 7001 },
+      });
+      assert.strictEqual(updated.status, MediaStatus.UNKNOWN);
+      assert.strictEqual(updated.ratingKey, null);
+      assert.strictEqual(updated.externalServiceId, null);
+      assert.strictEqual(updated.externalServiceSlug, null);
+      assert.strictEqual(updated.serviceId, null);
+    });
+
+    it('keeps a movie Radarr has a file for AVAILABLE though Plex lacks it', async () => {
+      configurePlex();
+      configureRadarr([{ syncEnabled: true }]);
+      getSettings().main.prioritizeRadarrSonarr = true;
+      await seedMovie(7002, 701);
+
+      getMovieImpl = async (id: number) => {
+        if (id === 701) {
+          return {
+            id: 701,
+            tmdbId: 7002,
+            title: 'In Radarr',
+            hasFile: true,
+          } as unknown as RadarrMovie;
+        }
+        throw new Error('404');
+      };
+
+      await availabilitySync.run();
+
+      const updated = await getRepository(Media).findOneOrFail({
+        where: { tmdbId: 7002 },
+      });
+      assert.strictEqual(updated.status, MediaStatus.AVAILABLE);
+    });
+
+    it('leaves upstream behaviour alone with the setting off: Plex keeps the movie', async () => {
+      configurePlex();
+      configureRadarr([{ syncEnabled: true }]);
+      await seedMovie(7003, 702);
+
+      getMetadataImpl = async (key: string) => {
+        if (key === 'rk-7003') {
+          return plexMovie('rk-7003');
+        }
+        throw new Error('404');
+      };
+
+      await availabilitySync.run();
+
+      const updated = await getRepository(Media).findOneOrFail({
+        where: { tmdbId: 7003 },
+      });
+      assert.strictEqual(updated.status, MediaStatus.AVAILABLE);
+    });
+
+    it('takes a season Sonarr no longer has back to UNKNOWN though Plex has it', async () => {
+      configurePlex();
+      configureSonarr([{ syncEnabled: true }]);
+      getSettings().main.prioritizeRadarrSonarr = true;
+
+      const media = new Media();
+      media.tmdbId = 7004;
+      media.mediaType = MediaType.TV;
+      media.status = MediaStatus.AVAILABLE;
+      media.ratingKey = 'rk-7004';
+      media.externalServiceId = 710;
+      media.seasons = [1, 2, 3, 4].map(
+        (n) =>
+          new Season({
+            seasonNumber: n,
+            status: MediaStatus.AVAILABLE,
+            status4k: MediaStatus.UNKNOWN,
+          })
+      );
+      await getRepository(Media).save(media);
+
+      // Plex has all four seasons with episodes.
+      getMetadataImpl = async (key: string) => {
+        if (key === 'rk-7004') {
+          return fakePlexShow('rk-7004');
+        }
+        throw new Error('404');
+      };
+      getChildrenMetadataImpl = async (key: string) => {
+        if (key === 'rk-7004') {
+          return [1, 2, 3, 4].map((n) => fakePlexSeason(n, `rk-7004-s${n}`));
+        }
+        return fakePlexEpisodes(10);
+      };
+
+      // Sonarr has files for seasons 1 to 3 only.
+      getSeriesByIdImpl = async (id: number) => {
+        if (id === 710) {
+          return {
+            id: 710,
+            title: 'Test Show',
+            titleSlug: 'test-show',
+            monitored: true,
+            statistics: {
+              episodeFileCount: 30,
+              totalEpisodeCount: 40,
+              episodeCount: 40,
+              percentOfEpisodes: 75,
+              sizeOnDisk: 0,
+              seasonCount: 4,
+            },
+            seasons: fakeSonarrSeasons(4, { 1: 10, 2: 10, 3: 10 }),
+          } as unknown as SonarrSeries;
+        }
+        throw new Error('404');
+      };
+
+      await availabilitySync.run();
+
+      const updated = await getRepository(Media).findOneOrFail({
+        where: { tmdbId: 7004 },
+        relations: ['seasons'],
+      });
+      const status = (n: number) =>
+        updated.seasons.find((s) => s.seasonNumber === n)?.status;
+      assert.strictEqual(status(1), MediaStatus.AVAILABLE);
+      assert.strictEqual(status(2), MediaStatus.AVAILABLE);
+      assert.strictEqual(status(3), MediaStatus.AVAILABLE);
+      assert.strictEqual(status(4), MediaStatus.UNKNOWN);
+      assert.strictEqual(updated.status, MediaStatus.PARTIALLY_AVAILABLE);
     });
   });
 });
